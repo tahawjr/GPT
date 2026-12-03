@@ -59,6 +59,10 @@ FIELD_ALIASES = {
 VALID_STATUS = {"EOL", "UNCERTAIN", "MP"}
 
 
+class BomError(ValueError):
+    """BOM / 輔助資料讀取錯誤 (由 CLI 或 GUI 顯示給使用者)"""
+
+
 def norm_header(v) -> str:
     if v is None:
         return ""
@@ -141,7 +145,7 @@ def _read_xls_via_soffice(path: str):
             if os.path.exists(cand):
                 exe = cand
     if not exe:
-        sys.exit(f"無法讀取 .xls 檔: {path}\n請執行 pip install xlrd, 或在 Excel 中另存為 .xlsx")
+        raise BomError(f"無法讀取 .xls 檔: {os.path.basename(path)} — 請執行 pip install xlrd, 或在 Excel 中另存為 .xlsx")
     tmp = tempfile.mkdtemp(prefix="bom_xls_")
     try:
         subprocess.run([exe, "--headless", "--convert-to", "xlsx", "--outdir", tmp, path],
@@ -224,7 +228,100 @@ def load_bom(path: str, lt_divisor: float) -> Bom:
                 maker=clean_text(get(row, "maker")), src_row=f"{sheet}!{k}",
             ))
         return Bom(path, model, bom_pn, bom_desc, header_total, lines)
-    sys.exit(f"找不到 BOM 表頭 (需含 P/N 與 QTY 欄): {path}")
+    raise BomError(f"找不到 BOM 表頭 (需含 P/N 與 QTY 欄): {os.path.basename(path)}")
+
+
+def load_boms(files, lt_divisor: float, on_progress=None, on_error=None) -> list[Bom]:
+    """
+    讀取多個 BOM。機種名稱重複時 (例如同機種不同版本) 自動加上成品料號或序號區分,
+    確保每個 BOM 在報表中各自一欄。讀取失敗的檔案交給 on_error(path, err) 處理 (未提供則拋出)。
+    """
+    boms: list[Bom] = []
+    used: set[str] = set()
+    for i, f in enumerate(files):
+        try:
+            b = load_bom(f, lt_divisor)
+        except Exception as e:  # noqa: BLE001
+            if on_error is None:
+                raise
+            on_error(f, e)
+            continue
+        name = b.model
+        if name in used:
+            # 同機種多版本: 優先用檔名中的版本 (v2 / R01) 或日期 (260813) 區分
+            stem = os.path.splitext(os.path.basename(f))[0]
+            tag = re.findall(r"(?<![A-Za-z0-9])(v\d+|r\d+|rev\d+|\d{6,8})(?![A-Za-z0-9])", stem, re.I)
+            name = f"{b.model} ({tag[-1]})" if tag else f"{b.model} ({b.bom_pn})"
+            n = 2
+            while name in used:
+                name = f"{b.model}#{n}"
+                n += 1
+            b.model = name
+            for ln in b.lines:
+                ln.model = name
+        used.add(b.model)
+        boms.append(b)
+        if on_progress:
+            on_progress(i + 1, len(files), b)
+    boms.sort(key=lambda b: natural_key(b.model))
+    return boms
+
+
+def category(desc: str) -> str:
+    """由描述取物料類別: 'TF-CAP;MLCC,...' → 'CAP'"""
+    head = (desc or "").split(";")[0].strip().upper()
+    head = re.sub(r"^(TF|HF)-", "", head)
+    return head or "OTHER"
+
+
+# 物料大類 (圖表用, 最多 7 類 + 其他)。依序比對描述類別中的關鍵字, 先符合者優先; 可自行增修。
+GROUP_RULES = [
+    ("機構件", {"LASTGASP"}),
+    ("製程耗材", {"SOLDER", "FLUX", "GLUE", "THINNER", "CLEANNER", "CLEANER", "PROGRAM", "SHRINKABLE"}),
+    ("PCB", {"PCB", "PCBA"}),
+    ("IC", {"IC"}),
+    ("被動元件", {"CAP", "CAPACITOR", "RES", "INDUCTOR", "FERRITE", "CHOKE", "XSFORMER", "TRANSFORMER", "EC",
+              "FUSE", "THERMISTOR", "VARISTOR", "SAW", "FILTER", "BEAD"}),
+    ("主動/連接元件", {"DIODE", "TRANS", "LED", "OSC", "XTAL", "RELAY", "CON", "ANTENNA", "SWITCH", "MOSFET",
+                  "BUZZER", "SENSOR", "CABLE", "WIRE"}),
+    ("包材/標籤", {"LABEL", "BOX", "CARTON", "PARTITION", "LAYER", "PALLET", "BINDER", "PE", "MANUAL", "RIBBON",
+               "PAPER", "TAPE", "BAG", "TRAY"}),
+    ("機構件", {"HOUSING", "COVER", "BRACKET", "SHIELD", "SEALING", "HOLDER", "SOCKET", "FINGER", "PUSHER",
+             "SCREW", "FILM", "FOAM", "GASKET", "SPRING", "NUT", "WASHER", "PLATE", "CASE"}),
+]
+GROUP_ORDER = ["IC", "被動元件", "主動/連接元件", "PCB", "機構件", "包材/標籤", "製程耗材", "其他"]
+
+
+def group(cat: str) -> str:
+    """細類 → 大類, 例如 'CAP' → '被動元件'"""
+    tokens = set(re.split(r"[^A-Z0-9]+", (cat or "").upper()))
+    for name, keys in GROUP_RULES:
+        if tokens & keys:
+            return name
+    return "其他"
+
+
+def check_missing(rec, mrec, crec, has_cost: bool, has_master: bool) -> list[str]:
+    """回傳料號缺漏 / 異常欄位清單"""
+    st = (mrec.get("status") or "").upper()
+    miss = []
+    if mrec.get("lt", rec["lt"]) is None:
+        miss.append("LT")
+    if mrec.get("moq", rec["moq"]) in (None, 0):
+        miss.append("MOQ")
+    if has_cost and not crec:
+        miss.append("Cost")
+    if rec["price"] in (None, 0):
+        miss.append("Unit Price")
+    if has_master and not mrec.get("vendor"):
+        miss.append("Vendor code")
+    if has_master and mrec.get("stock") is None:
+        miss.append("Stock")
+    if has_master and not st:
+        miss.append("Status")
+    elif st and st not in VALID_STATUS:
+        miss.append(f"Status 非 EOL/Uncertain/MP ({mrec.get('status')})")
+    return miss
 
 
 # --------------------------------------------------------------------------
@@ -421,7 +518,7 @@ def write_report(out_path, boms, models, merged, diffs, periods, costs, master, 
     cost_hdr = [f"Cost {p}" for p in periods] or ["Cost M1", "Cost M2", "Cost M3"]
     hdr = (["P/N", "12NC", "Description", "LT(周)", "MOQ(pcs)"] + cost_hdr + ["Unit Price"]
            + [f"QTY {m}" for m in models]
-           + ["Vendor code", "Stock", "Status", "Whereused", "Maker"])
+           + ["Vendor code", "Stock", "Status", "Whereused", "使用機種數", "Maker"])
     ws.append(hdr)
     c_lt, c_moq = 4, 5
     c_price = 6 + len(cost_hdr)
@@ -439,7 +536,7 @@ def write_report(out_path, boms, models, merged, diffs, periods, costs, master, 
                + [rec["price"]]
                + [round_qty(rec["qty"].get(m)) for m in models]
                + [mrec.get("vendor"), mrec.get("stock"), mrec.get("status"),
-                  ",".join(rec["models"]), rec["maker"]])
+                  ",".join(rec["models"]), len(rec["models"]), rec["maker"]])
         ws.append(row)
         r = ws.max_row
         for f, col in (("lt", c_lt), ("moq", c_moq), ("price", c_price)):
@@ -451,23 +548,7 @@ def write_report(out_path, boms, models, merged, diffs, periods, costs, master, 
         st = (mrec.get("status") or "").upper()
         if st:
             ws.cell(r, c_status).fill = STATUS_FILL.get(st, BAD_FILL)
-        miss = []
-        if lt is None:
-            miss.append("LT")
-        if moq in (None, 0):
-            miss.append("MOQ")
-        if costs and not crec:
-            miss.append("Cost")
-        if rec["price"] in (None, 0):
-            miss.append("Unit Price")
-        if master and not mrec.get("vendor"):
-            miss.append("Vendor code")
-        if master and mrec.get("stock") is None:
-            miss.append("Stock")
-        if master and not st:
-            miss.append("Status")
-        elif st and st not in VALID_STATUS:
-            miss.append(f"Status 非 EOL/Uncertain/MP ({mrec.get('status')})")
+        miss = check_missing(rec, mrec, crec, bool(costs), bool(master))
         for name, col in (("LT", c_lt), ("MOQ", c_moq), ("Unit Price", c_price),
                           ("Vendor code", c_vendor), ("Stock", c_stock), ("Status", c_status)):
             if name in miss:
@@ -484,7 +565,7 @@ def write_report(out_path, boms, models, merged, diffs, periods, costs, master, 
         for (c,) in ws.iter_rows(min_row=2, min_col=col, max_col=col):
             c.number_format = "0.0000####"
     set_widths(ws, [15, 14, 55, 8, 10] + [11] * len(cost_hdr) + [11] + [11] * len(models)
-               + [13, 10, 11, 32, 28])
+               + [13, 10, 11, 32, 10, 28])
     ws.row_dimensions[1].height = 32
 
     # ---------- Sheet 2: 明細 (每機種每料號一列, 同範例格式) ----------
@@ -645,11 +726,15 @@ def main(argv=None):
     if not files:
         sys.exit(f"找不到 BOM 檔案: {a.bom}")
     lt_div = 7 if a.lt_unit == "day" else 1
-    boms = []
-    for f in files:
-        b = load_bom(f, lt_div)
-        print(f"  讀取 {os.path.basename(f)} → 機種 {b.model}, {len(b.lines)} 列")
-        boms.append(b)
+    errors = []
+    boms = load_boms(
+        files, lt_div,
+        on_progress=lambda i, n, b: print(f"  [{i}/{n}] {os.path.basename(b.path)} → 機種 {b.model}, {len(b.lines)} 列"),
+        on_error=lambda f, e: errors.append(f"{os.path.basename(f)}: {e}"))
+    for e in errors:
+        print(f"  ✗ 略過 {e}", file=sys.stderr)
+    if not boms:
+        sys.exit("沒有可用的 BOM")
     models, merged, diffs = merge(boms)
 
     if a.make_templates:
