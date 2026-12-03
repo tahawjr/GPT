@@ -52,16 +52,48 @@ jobs:
           if (-not $ok) { throw "server did not start" }
           Write-Host "server up after $i s"
 
-      - name: Package
+      - name: Read version
         run: |
-          New-Item -ItemType Directory -Force "dist\BOM整併分析\BOM" | Out-Null
-          # Compress-Archive 不會收空資料夾, 放一個說明檔
-          Set-Content -Encoding utf8BOM "dist\BOM整併分析\BOM\請將BOM檔放在這個資料夾.txt" "將 BOM 檔 (xlsx / xls) 放在此資料夾, 在程式左側選「本機資料夾」即可讀取。"
-          Copy-Item "使用說明.txt" "dist\BOM整併分析\"
-          Compress-Archive -Path "dist\BOM整併分析" -DestinationPath "BOM_Analyzer_win64.zip"
+          $v = (Select-String -Path app.py -Pattern 'APP_VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "version $v"
+
+      - name: Build installer (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          & $iscc "/DAppVersion=$env:APP_VERSION" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem Output
+
+      - name: Test installer (silent install, selftest from install dir, uninstall)
+        run: |
+          $setup = (Get-ChildItem Output\BOM_Analyzer_Setup_*.exe)[0].FullName
+          Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          $app = Join-Path $env:LOCALAPPDATA "Programs\BOM整併分析"
+          if (-not (Test-Path "$app\BOM整併分析.exe")) { throw "exe not installed" }
+          if (-not (Test-Path "$app\使用說明.txt")) { throw "guide not installed" }
+          & "$app\BOM整併分析.exe" --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest from install dir failed" }
+          $docs = [Environment]::GetFolderPath("MyDocuments")
+          if (-not (Test-Path "$docs\BOM整併分析\BOM")) { throw "BOM folder not created" }
+          Start-Process -FilePath "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$app\BOM整併分析.exe") { throw "uninstall failed" }
+          Write-Host "install / selftest / uninstall OK"
+
+      - name: Source code zip
+        working-directory: .
+        run: |
+          python -c "import subprocess, sys, zipfile; fs = subprocess.check_output(['git', 'ls-files', '-z']).decode('utf-8').split(chr(0)); z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); [z.write(f, 'BOM_Analyzer_source/' + f) for f in fs if f]; z.close()" "bom_merge/Output/BOM_Analyzer_source_$env:APP_VERSION.zip"
+          Get-ChildItem bom_merge/Output
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BOM_Analyzer_win64
-          path: bom_merge/BOM_Analyzer_win64.zip
+          name: BOM_Analyzer_release
+          path: |
+            bom_merge/Output/BOM_Analyzer_Setup_*.exe
+            bom_merge/Output/BOM_Analyzer_source_*.zip
           retention-days: 30

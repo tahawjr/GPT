@@ -117,20 +117,29 @@ Windows 使用者也可直接雙擊 `run.bat`（會自動使用同目錄下的 `
 **不一致時的取值規則**：取出現最多次的值，同票時取較大值（較保守）；0 視為未填。
 這些儲存格在「彙整報表」中標黃底，並附註解列出各機種的值。
 
-## Windows 執行檔 (給使用單位, 免安裝 Python)
+## Windows 安裝檔 (給使用單位, 免安裝 Python)
 
 每次推送 `bom_merge/` 的變更, GitHub Actions (`.github/workflows/build-exe.yml`) 會在 Windows 上自動:
 
-1. 用 PyInstaller 打包 (`bom_app.spec`, 進入點 `run_app.py`)
-2. 執行 `BOM整併分析.exe --selftest` (以假 BOM 跑完儀表板所有分頁與兩份報表) 及啟動測試
-3. 產出 `BOM_Analyzer_win64.zip` (Actions 頁面 → 該次執行 → Artifacts 下載, 保留 30 天)
+1. 用 PyInstaller 打包 (`bom_app.spec`, 進入點 `run_app.py`), 執行 `--selftest`
+   (以假 BOM 跑完儀表板所有分頁與兩份報表) 及啟動測試
+2. 用 Inno Setup (`installer.iss`) 產生安裝檔 `BOM_Analyzer_Setup_<版本>.exe`
+3. 測試安裝檔: 靜默安裝 → 從安裝位置執行 selftest → 解除安裝
+4. 產出原始碼 `BOM_Analyzer_source_<版本>.zip`
 
-zip 內含 `BOM整併分析.exe`、`使用說明.txt` 與空的 `BOM` 資料夾; 使用者解壓後雙擊 exe 即可。
-程式只接受本機連線 (`localhost`), 資料不會外流到網路或同網段其他電腦。
+兩個檔案在 Actions 頁面 → 該次執行 → Artifacts `BOM_Analyzer_release` 下載 (保留 30 天)。
+版本號取自 `app.py` 的 `APP_VERSION`, 發新版時請一併修改。
 
-本機自行打包 (Windows):
+安裝檔特性:
+- 不需系統管理員權限 (安裝到 `%LOCALAPPDATA%\Programs\BOM整併分析`)
+- 開始功能表: 程式、使用說明、BOM 資料夾、解除安裝; 可選桌面捷徑
+- BOM 預設資料夾為 `文件\BOM整併分析\BOM`; 解除安裝不會刪除使用者的 BOM 與報表
+- 程式只接受本機連線 (`localhost`), 資料不會外流到網路或同網段其他電腦
+
+本機自行打包 (Windows, 需安裝 [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```bash
 pip install -r requirements.txt pyinstaller
 pyinstaller --noconfirm bom_app.spec
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```

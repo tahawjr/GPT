@@ -93,6 +93,34 @@ def selftest(app: str) -> int:
     return 0 if ok else 1
 
 
+def documents_dir() -> str:
+    """Windows「文件」資料夾 (含 OneDrive 重新導向); 其他系統用家目錄"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:  # CSIDL_PERSONAL
+                return buf.value
+        except Exception:  # noqa: BLE001
+            pass
+    return os.path.expanduser("~")
+
+
+def work_dir() -> str:
+    """建立並回傳「文件/BOM整併分析」(內含 BOM 子資料夾)"""
+    d = os.path.join(documents_dir(), "BOM整併分析")
+    bom = os.path.join(d, "BOM")
+    try:
+        os.makedirs(bom, exist_ok=True)
+        note = os.path.join(bom, "請將BOM檔放在這個資料夾.txt")
+        if not os.path.exists(note):
+            with open(note, "w", encoding="utf-8-sig") as f:
+                f.write("將 BOM 檔 (xlsx / xls) 放在此資料夾, 在程式左側選「本機資料夾」即可讀取。\r\n")
+        return d
+    except OSError:
+        return os.path.dirname(sys.executable)
+
+
 def free_port(start: int) -> int:
     """從 start 開始找第一個可用的本機連接埠 (程式已開著或被佔用時自動換下一個)"""
     for p in range(start, start + 50):
@@ -122,8 +150,8 @@ def main():
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     app = os.path.join(base, "app.py")
     if getattr(sys, "frozen", False):
-        # 讓 app 中「本機資料夾」預設指向 exe 所在目錄下的 BOM 資料夾
-        os.chdir(os.path.dirname(sys.executable))
+        # 工作資料夾 = 文件\BOM整併分析; app 中「本機資料夾」預設為其中的 BOM 子資料夾
+        os.chdir(work_dir())
     if "--selftest" in sys.argv:
         sys.exit(selftest(app))
     open_browser = os.environ.get("BOM_APP_HEADLESS") != "1"
