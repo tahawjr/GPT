@@ -1,0 +1,71 @@
+# BOM 資料整併報表 (MDT_BC4 SD1)
+
+把多個機種 BOM 整併成一份報表，呈現 email 中要求的資料條件：
+
+| # | 欄位 | 來源 |
+|---|------|------|
+| 1 | LT (周) | BOM（BOM 內為**天數**，程式自動 ÷7 換算為周） |
+| 2 | MOQ (pcs) | BOM |
+| 3 | Cost M1, M2, M3… 或 S1~S4 | `--cost` 成本資料檔 |
+| 4 | Unit Price (客戶報價) | BOM |
+| 5 | QTY (= Usage) | BOM，每個機種一欄；同一 BOM 內重複料號會加總 |
+| 6 | Vendor code | `--master` 物料主檔 |
+| 7 | Stock (在庫良品庫存) | `--master` 物料主檔 |
+| 8 | Status (EOL / Uncertain / MP) | `--master` 物料主檔 |
+| 9 | Whereused (LLC7813, LLC7816, LLC7817, LLC7818) | 由各 BOM 自動判斷 |
+
+> BOM 裡沒有成本歷史、Vendor code、庫存與 Status，需由 ERP 匯出後提供（格式見下方）。
+> 沒提供時，報表仍會產生，相關欄位留空。
+
+## 安裝
+
+```bash
+pip install -r requirements.txt
+```
+
+## 使用
+
+1. 把 BOM 檔（`.xlsx` / `.xls`）放到 `BOM` 資料夾。
+2. （選用）先產生預填好料號的空白範本，交給 ERP / 採購填寫：
+
+```bash
+python bom_merge.py BOM --make-templates 範本
+```
+
+會產生 `範本/成本資料_範本.xlsx`、`範本/物料主檔_範本.xlsx`（Status 欄有 EOL / Uncertain / MP 下拉選單）。
+
+3. 產生報表：
+
+```bash
+python bom_merge.py BOM -o BOM整併報表.xlsx --cost 成本資料.xlsx --master 物料主檔.xlsx
+```
+
+成本以季呈現時加 `--period S`；BOM 的 LT 已是周時加 `--lt-unit week`。
+Windows 使用者也可直接雙擊 `run.bat`（會自動使用同目錄下的 `成本資料.xlsx`、`物料主檔.xlsx`，若存在）。
+
+## 輸入格式
+
+程式依**表頭名稱**辨識欄位（不依欄位順序），可接受各 BOM 不同的寫法，例如
+`P/N` / `MiTAC PN`、`LT` / `L/T`、`Unit Price` / `Unit Price USD` / `Unit Ptice`、`AMT` / `Amount USD`。
+機種名稱取自檔名中的 `LLCxxxx`。
+
+**成本資料**（擇一）：
+
+- 寬表：`P/N | M1 | M2 | M3 …`（或 `S1 … S4`、`2026-01` 等；P/N 與 Description 以外的欄位都視為期別）
+- 長表：`P/N | Period | Cost`（Period 可為文字或日期；日期會轉成 `2026-M01` 或 `2026-S1`，同期多筆取平均）
+
+**物料主檔**：`P/N | Vendor code | Stock | Status`（可額外加 `LT`、`MOQ` 欄，會覆蓋 BOM 的值）
+
+## 輸出報表的工作表
+
+| 工作表 | 內容 |
+|--------|------|
+| 彙整報表 | 一個料號一列，含上述 9 項條件及各機種 QTY |
+| 明細 | 每個機種、每個料號一列（與 email 範例格式相同），含 AMT |
+| 差異檢查 | 同料號在不同 BOM 的 LT / MOQ / Unit Price 不一致者 |
+| 資料缺漏 | LT、MOQ、價格、Vendor code、Stock、Status 空白或異常的料號 |
+| BOM摘要 | 各 BOM 料號數、表頭總成本與明細 AMT 合計的核對 |
+| 說明 | 欄位定義、顏色標示、取值規則 |
+
+**不一致時的取值規則**：取出現最多次的值，同票時取較大值（較保守）；0 視為未填。
+這些儲存格在「彙整報表」中標黃底，並附註解列出各機種的值。

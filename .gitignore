@@ -1,0 +1,5 @@
+# 不要把 BOM / 報表等業務資料提交進版控
+*.xlsx
+*.xls
+*.msg
+__pycache__/
