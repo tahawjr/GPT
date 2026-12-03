@@ -8,6 +8,13 @@ PyInstaller 打包時以此檔為進入點 (見 bom_app.spec)。
 import os
 import sys
 
+# Windows 主控台 / 管線輸出可能是 cp1252 等編碼, 印中文會出錯 → 一律改為 UTF-8 並容錯
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 # 讓 PyInstaller 分析到 app.py 用到的套件 (app.py 是以資料檔形式打包, 不會被自動分析)
 import numpy  # noqa: F401
 import openpyxl  # noqa: F401
