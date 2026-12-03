@@ -55,6 +55,8 @@ jobs:
       - name: Package
         run: |
           New-Item -ItemType Directory -Force "dist\BOM整併分析\BOM" | Out-Null
+          # Compress-Archive 不會收空資料夾, 放一個說明檔
+          Set-Content -Encoding utf8BOM "dist\BOM整併分析\BOM\請將BOM檔放在這個資料夾.txt" "將 BOM 檔 (xlsx / xls) 放在此資料夾, 在程式左側選「本機資料夾」即可讀取。"
           Copy-Item "使用說明.txt" "dist\BOM整併分析\"
           Compress-Archive -Path "dist\BOM整併分析" -DestinationPath "BOM_Analyzer_win64.zip"
 
