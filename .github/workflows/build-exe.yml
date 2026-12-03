@@ -64,6 +64,13 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress | Out-Null
           }
+          # 繁體中文安裝介面 (Inno Setup 官方未內建, 取自 Inno Setup 原始碼庫的社群翻譯; 下載失敗則用英文)
+          $lang = Join-Path (Split-Path $iscc) "Languages\ChineseTraditional.isl"
+          if (-not (Test-Path $lang)) {
+            try {
+              Invoke-WebRequest "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseTraditional.isl" -OutFile $lang -UseBasicParsing
+            } catch { Write-Warning "ChineseTraditional.isl download failed, using English" }
+          }
           & $iscc "/DAppVersion=$env:APP_VERSION" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           Get-ChildItem Output
