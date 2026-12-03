@@ -116,3 +116,21 @@ Windows 使用者也可直接雙擊 `run.bat`（會自動使用同目錄下的 `
 
 **不一致時的取值規則**：取出現最多次的值，同票時取較大值（較保守）；0 視為未填。
 這些儲存格在「彙整報表」中標黃底，並附註解列出各機種的值。
+
+## Windows 執行檔 (給使用單位, 免安裝 Python)
+
+每次推送 `bom_merge/` 的變更, GitHub Actions (`.github/workflows/build-exe.yml`) 會在 Windows 上自動:
+
+1. 用 PyInstaller 打包 (`bom_app.spec`, 進入點 `run_app.py`)
+2. 執行 `BOM整併分析.exe --selftest` (以假 BOM 跑完儀表板所有分頁與兩份報表) 及啟動測試
+3. 產出 `BOM_Analyzer_win64.zip` (Actions 頁面 → 該次執行 → Artifacts 下載, 保留 30 天)
+
+zip 內含 `BOM整併分析.exe`、`使用說明.txt` 與空的 `BOM` 資料夾; 使用者解壓後雙擊 exe 即可。
+程式只接受本機連線 (`localhost`), 資料不會外流到網路或同網段其他電腦。
+
+本機自行打包 (Windows):
+
+```bash
+pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm bom_app.spec
+```

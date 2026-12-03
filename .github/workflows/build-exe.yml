@@ -1,0 +1,65 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "bom_merge/**"
+      - ".github/workflows/build-exe.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: bom_merge
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build exe
+        run: pyinstaller --noconfirm bom_app.spec
+
+      - name: Self-test packaged exe (sample BOMs, all dashboard tabs, reports)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          & "dist\BOM整併分析\BOM整併分析.exe" --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+
+      - name: Startup test (server responds on localhost)
+        run: |
+          $env:BOM_APP_HEADLESS = "1"; $env:BOM_APP_PORT = "8599"
+          $p = Start-Process -FilePath "dist\BOM整併分析\BOM整併分析.exe" -PassThru -WindowStyle Hidden
+          $ok = $false
+          for ($i = 0; $i -lt 120; $i++) {
+            try {
+              $r = Invoke-WebRequest "http://localhost:8599/_stcore/health" -UseBasicParsing -TimeoutSec 2
+              if ($r.Content -eq "ok") { $ok = $true; break }
+            } catch {}
+            Start-Sleep -Seconds 1
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "server did not start" }
+          Write-Host "server up after $i s"
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory -Force "dist\BOM整併分析\BOM" | Out-Null
+          Copy-Item "使用說明.txt" "dist\BOM整併分析\"
+          Compress-Archive -Path "dist\BOM整併分析" -DestinationPath "BOM_Analyzer_win64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BOM_Analyzer_win64
+          path: bom_merge/BOM_Analyzer_win64.zip
+          retention-days: 30

@@ -3,3 +3,6 @@
 *.xls
 *.msg
 __pycache__/
+# PyInstaller
+build/
+dist/

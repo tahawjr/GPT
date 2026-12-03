@@ -110,13 +110,12 @@ def fmt_prices(bp: dict) -> str:
     return " / ".join(f"{', '.join(ms)}: {v:.6g}" for v, ms in sorted(by_val.items()))
 
 
-def mail_draft(boms, variants, impacts, n_parts, periods, top=5) -> str:
+def mail_draft(boms, variants, impacts, n_parts, periods, top=5, recipient: str = "") -> str:
+    """分析摘要文字, 可直接貼到 email; recipient 有填時加上稱謂與結尾"""
     models = [b.model for b in boms]
     nb = sum(1 for v in variants if "BOM" in v["source"])
     npd = sum(1 for v in variants if "期別" in v["source"])
     lines = [
-        "Dear Gill,",
-        "",
         f"附件為 {len(models)} 個 BOM ({', '.join(models)}) 整併後的「同料號不同成本」報告, 重點如下:",
         "",
         f"1. 料號總數 (去重) {n_parts} 個, 其中 {len(variants)} 個料號有多個不同成本:",
@@ -138,7 +137,9 @@ def mail_draft(boms, variants, impacts, n_parts, periods, top=5) -> str:
             pct = f"{r['pct']:.2f}%" if r["pct"] is not None else "—"
             lines.append(f"   - {r['model']}: {r['saving']:.4f} USD/台 ({pct}), "
                          f"{r['n_higher']} 個料號高於最低價")
-    lines += ["", "以上差異請協助確認正確成本, 謝謝。", "", "Best Regards"]
+    lines += ["", "以上差異請協助確認正確成本, 謝謝。"]
+    if recipient.strip():
+        lines = [f"Dear {recipient.strip()},", ""] + lines + ["", "Best Regards"]
     return "\n".join(lines)
 
 
@@ -226,7 +227,7 @@ def write_cost_report(out_path, boms, merged, periods, costs, master, lt_note=""
         ws.cell(r, 5).number_format = "0.0"
         ws.cell(r, 6).number_format = "0.0000"
     r += 2
-    ws.cell(r, 1, "Mail 回覆草稿").font = Font(bold=True, size=12)
+    ws.cell(r, 1, "分析摘要 (可直接貼到 email)").font = Font(bold=True, size=12)
     for line in mail_draft(boms, variants, impacts, len(merged), periods).split("\n"):
         r += 1
         ws.cell(r, 1, line)

@@ -31,6 +31,23 @@ import bom_merge as bm
 import cost_report as cr
 
 st.set_page_config(page_title="BOM 整併分析", page_icon="📊", layout="wide")
+APP_VERSION = "1.0.0"
+
+HELP_MD = """
+**1. 加入 BOM**　左側「上傳檔案」拖曳多個 BOM (xlsx / xls)，或選「本機資料夾」指定放 BOM 的資料夾。
+程式依表頭名稱辨識欄位 (P/N / MiTAC PN、LT / L/T、Unit Price… 皆可)，機種名稱取自檔名中的 `LLCxxxx`。
+
+**2. (選用) 補充資料**　「輔助資料」可上傳：
+- 成本資料：`P/N | M1 | M2 | M3…` (或 S1~S4)，用來比對同料號不同期別的成本
+- 物料主檔：`P/N | Vendor code | Stock | Status`
+- 還沒有這兩個檔？先載入 BOM，到「資料表與下載」分頁下載已預填料號的範本
+
+**3. 看結果**　最重要的是「同料號不同成本」分頁：列出同料號多個成本、價差影響排序，可下載 Excel 報告。
+
+**4. 設定**　BOM 的 LT 預設為「天」並換算成周；若已是周請在「設定」切換。
+
+資料只在這台電腦上處理，不會上傳到任何地方。關閉黑色視窗即結束程式。
+"""
 
 # ---------------------------------------------------------------- 配色 (固定順序, 不循環)
 SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
@@ -155,6 +172,9 @@ GROUP_COLORS = {g: (OTHER_COLOR if g == "其他" else SERIES[i]) for i, g in enu
 
 # ================================================================ 側邊欄
 st.sidebar.title("📊 BOM 整併分析")
+with st.sidebar.expander("❓ 使用說明"):
+    st.markdown(HELP_MD)
+    st.caption(f"版本 {APP_VERSION}")
 src = st.sidebar.radio("BOM 來源", ["上傳檔案", "本機資料夾"], horizontal=True)
 items: tuple = ()
 if src == "上傳檔案":
@@ -180,11 +200,8 @@ period_mode = "S" if period.startswith("季") else "M"
 
 if not items:
     st.title("BOM 整併分析")
-    st.info("請在左側上傳 BOM 檔，或指定 BOM 資料夾。可一次加入任意數量的 BOM 進行比較。")
-    st.markdown(
-        "- 程式依**表頭名稱**辨識欄位，各 BOM 欄位順序、寫法不同也可讀取\n"
-        "- 機種名稱取自檔名中的 `LLCxxxx`；同機種多版本會自動區分\n"
-        "- 成本資料與物料主檔為選用，可在「下載」分頁取得預填料號的範本")
+    st.info("👈 請在左側上傳 BOM 檔，或指定 BOM 資料夾。可一次加入任意數量的 BOM 進行比較。")
+    st.markdown(HELP_MD)
     st.stop()
 
 with st.spinner(f"讀取 {len(items)} 個 BOM…"):
@@ -367,8 +384,9 @@ with tabs[1]:
                            cost_report_bytes(boms, merged, tuple(periods), costs, master),
                            file_name=f"BOM同料號不同成本報告_{pd.Timestamp.now():%Y%m%d}.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
-        with st.expander("Mail 回覆草稿 (可直接複製)", expanded=False):
-            st.code(cr.mail_draft(boms, variants, impacts, len(merged), periods), language=None)
+        with st.expander("分析摘要 (可直接複製貼到 email)", expanded=False):
+            rcp = st.text_input("收件人 (選填, 例如 Harvey)", key="mail_to")
+            st.code(cr.mail_draft(boms, variants, impacts, len(merged), periods, recipient=rcp), language=None)
 
 # ---------------------------------------------------------------- 共用性
 with tabs[2]:
