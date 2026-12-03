@@ -28,9 +28,27 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["tkinter", "matplotlib", "IPython", "pytest"],
+    # 未使用的大型套件 (lxml 為 openpyxl 選用加速, 沒有時自動改用內建 XML 解析)
+    excludes=["tkinter", "matplotlib", "IPython", "pytest", "cryptography", "lxml", "altair", "pydeck",
+              "pyarrow.flight", "pyarrow._flight", "pyarrow._s3fs", "pyarrow._gcsfs", "pyarrow._azurefs",
+              "pyarrow._hdfs", "pyarrow.cuda", "pyarrow._cuda", "pyarrow.tests"],
     noarchive=False,
 )
+# ---- 瘦身: 移除未使用的檔案 (Arrow Flight / S3 / CUDA, C++ 標頭檔, plotly 的 JS 與範例資料) ----
+DROP = ("arrow_flight", "arrow_python_flight", "arrow_s3", "gandiva", "arrow_cuda")
+DROP_DIRS = ("pyarrow/include", "pyarrow/tests", "pyarrow/src", "plotly/labextension",
+             "plotly/package_data/datasets", "plotly/package_data/plotly.min.js",
+             "plotly/package_data/widgetbundle.js")
+
+
+def _keep(dest):
+    d = dest.replace("\\", "/")
+    name = d.rsplit("/", 1)[-1].lower()
+    return not (any(k in name for k in DROP) or any(d.startswith(x) for x in DROP_DIRS))
+
+
+a.binaries = [x for x in a.binaries if _keep(x[0])]
+a.datas = [x for x in a.datas if _keep(x[0])]
 pyz = PYZ(a.pure)
 
 if ONEFILE:

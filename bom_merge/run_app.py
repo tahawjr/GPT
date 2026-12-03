@@ -6,7 +6,12 @@ PyInstaller 打包時以此檔為進入點 (見 bom_app.spec)。
 環境變數 BOM_APP_HEADLESS=1 時不開瀏覽器 (CI 自動測試用)。
 """
 import os
+import socket
 import sys
+import threading
+import time
+import urllib.request
+import webbrowser
 
 # Windows 主控台 / 管線輸出可能是 cp1252 等編碼, 印中文會出錯 → 一律改為 UTF-8 並容錯
 for _s in (sys.stdout, sys.stderr):
@@ -88,6 +93,31 @@ def selftest(app: str) -> int:
     return 0 if ok else 1
 
 
+def free_port(start: int) -> int:
+    """從 start 開始找第一個可用的本機連接埠 (程式已開著或被佔用時自動換下一個)"""
+    for p in range(start, start + 50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sk:
+            try:
+                sk.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    return start
+
+
+def open_when_ready(port: int, timeout: int = 180):
+    """等伺服器可回應後再開瀏覽器"""
+    url = f"http://localhost:{port}"
+    for _ in range(timeout * 2):
+        try:
+            with urllib.request.urlopen(f"{url}/_stcore/health", timeout=1) as r:
+                if r.status == 200:
+                    webbrowser.open(url)
+                    return
+        except Exception:  # noqa: BLE001
+            time.sleep(0.5)
+
+
 def main():
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     app = os.path.join(base, "app.py")
@@ -96,25 +126,29 @@ def main():
         os.chdir(os.path.dirname(sys.executable))
     if "--selftest" in sys.argv:
         sys.exit(selftest(app))
-    headless = os.environ.get("BOM_APP_HEADLESS") == "1"
-    port = os.environ.get("BOM_APP_PORT", "8501")
+    open_browser = os.environ.get("BOM_APP_HEADLESS") != "1"
+    port = int(os.environ.get("BOM_APP_PORT") or free_port(8501))
 
     print("=" * 60)
     print(" BOM 整併分析 啟動中, 稍後會自動開啟瀏覽器…")
     print(f" 若未自動開啟, 請在瀏覽器輸入 http://localhost:{port}")
     print(" 使用完畢關閉此視窗即可結束程式")
     print("=" * 60)
+    if open_browser:
+        threading.Thread(target=open_when_ready, args=(port,), daemon=True).start()
 
     from streamlit.web import cli as stcli
 
     sys.argv = [
         "streamlit", "run", app,
         "--global.developmentMode=false",
-        f"--server.headless={'true' if headless else 'false'}",
+        # headless: 不出現 Streamlit 首次執行的 Email 詢問 (改由本程式自行開瀏覽器)
+        "--server.headless=true",
         f"--server.port={port}",
         "--server.address=localhost",  # 只接受本機連線, 同網段其他人無法看到資料
         "--server.fileWatcherType=none",
-        "--browser.gatherUsageStats=false",
+        "--browser.gatherUsageStats=false",  # 不回傳任何使用統計
+        "--client.toolbarMode=minimal",  # 隱藏 Deploy 等開發者按鈕
         "--server.maxUploadSize=1024",
     ]
     sys.exit(stcli.main())
