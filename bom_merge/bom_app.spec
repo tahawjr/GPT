@@ -31,7 +31,7 @@ a = Analysis(
     # 未使用的大型套件 (lxml 為 openpyxl 選用加速, 沒有時自動改用內建 XML 解析)
     excludes=["tkinter", "matplotlib", "IPython", "pytest", "cryptography", "lxml", "altair", "pydeck",
               "pyarrow.flight", "pyarrow._flight", "pyarrow._s3fs", "pyarrow._gcsfs", "pyarrow._azurefs",
-              "pyarrow._hdfs", "pyarrow.cuda", "pyarrow._cuda", "pyarrow.tests"],
+              "pyarrow._hdfs", "pyarrow.cuda", "pyarrow._cuda", "pyarrow.tests", "tzdata"],
     noarchive=False,
 )
 # ---- 瘦身: 移除未使用的檔案 (Arrow Flight / S3 / CUDA, C++ 標頭檔, plotly 的 JS 與範例資料) ----
@@ -41,10 +41,20 @@ DROP_DIRS = ("pyarrow/include", "pyarrow/tests", "pyarrow/src", "plotly/labexten
              "plotly/package_data/widgetbundle.js")
 
 
+DROP_DIRS += ("streamlit/.agents",)
+# collect_all 會把 .py 原始碼也當成資料檔複製一份 (程式本身已編譯進 PYZ 封存檔),
+# 這些重複的小檔案約 2000 個, 是解壓縮變慢的主因 → 移除
+SRC_EXT = (".py", ".pyi", ".pyx", ".pxd", ".md")
+
+
 def _keep(dest):
     d = dest.replace("\\", "/")
     name = d.rsplit("/", 1)[-1].lower()
-    return not (any(k in name for k in DROP) or any(d.startswith(x) for x in DROP_DIRS))
+    if any(k in name for k in DROP) or any(d.startswith(x) for x in DROP_DIRS):
+        return False
+    if d.startswith(("streamlit/", "plotly/", "pyarrow/", "_plotly_utils/")) and name.endswith(SRC_EXT):
+        return False
+    return True
 
 
 a.binaries = [x for x in a.binaries if _keep(x[0])]
