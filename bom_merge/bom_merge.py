@@ -221,10 +221,13 @@ def load_bom(path: str, lt_divisor: float) -> Bom:
             if lt is not None and lt_divisor != 1:
                 lt = round(lt / lt_divisor, 1)
                 lt = int(lt) if float(lt).is_integer() else lt
+            qty, price, amt = to_num(get(row, "qty")), to_num(get(row, "price")), to_num(get(row, "amt"))
+            if amt is None and qty is not None and price is not None:  # 無 AMT 欄 / 公式無快取值
+                amt = qty * price
             lines.append(BomLine(
                 model=model, pn=pn, nc12=nc12, desc=clean_text(get(row, "desc")),
-                lt=lt, moq=to_num(get(row, "moq")), price=to_num(get(row, "price")),
-                qty=to_num(get(row, "qty")), amt=to_num(get(row, "amt")),
+                lt=lt, moq=to_num(get(row, "moq")), price=price,
+                qty=qty, amt=amt,
                 maker=clean_text(get(row, "maker")), src_row=f"{sheet}!{k}",
             ))
         return Bom(path, model, bom_pn, bom_desc, header_total, lines)
@@ -718,6 +721,8 @@ def main(argv=None):
                     help="成本期別: M=月 (M1,M2..), S=季 (S1~S4); 影響範本與日期型期別")
     ap.add_argument("--lt-unit", choices=["day", "week"], default="day",
                     help="BOM 中 LT 的單位 (預設 day, 會換算成周)")
+    ap.add_argument("--cost-report", metavar="FILE",
+                    help="同料號不同成本報告檔名 (預設 BOM同料號不同成本報告_YYYYMMDD.xlsx)")
     ap.add_argument("--make-templates", metavar="DIR",
                     help="依 BOM 料號產生『成本資料』與『物料主檔』空白範本到 DIR")
     a = ap.parse_args(argv)
@@ -751,6 +756,13 @@ def main(argv=None):
     print(f"\n機種: {', '.join(models)}")
     print(f"料號總數(去重): {len(merged)}, 各 BOM 不一致: {len(diffs)} 項, 資料缺漏: {len(missing)} 料號")
     print(f"已輸出: {out}")
+
+    import cost_report  # noqa: E402  (延後載入, 避免循環匯入)
+    out2 = a.cost_report or f"BOM同料號不同成本報告_{dt.date.today():%Y%m%d}.xlsx"
+    variants, impacts = cost_report.write_cost_report(out2, boms, merged, periods, costs, master, lt_note)
+    print(f"同料號多成本: {len(variants)} 個料號; 若統一最低價各機種每台合計可降 "
+          f"{sum(r['saving'] for r in impacts):.4f} USD")
+    print(f"已輸出: {out2}")
 
 
 if __name__ == "__main__":

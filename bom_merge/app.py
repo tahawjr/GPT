@@ -28,6 +28,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import bom_merge as bm
+import cost_report as cr
 
 st.set_page_config(page_title="BOM 整併分析", page_icon="📊", layout="wide")
 
@@ -226,7 +227,7 @@ k[2].metric("全機種共用料", int((parts["n_models"] == N).sum()))
 k[3].metric("各 BOM 不一致", len(diffs))
 k[4].metric("資料缺漏料號", int((parts["missing"] != "").sum()))
 
-tabs = st.tabs(["總覽", "共用性", "機種比較", "料號查詢", "交期與風險", "差異與缺漏", "資料表與下載"])
+tabs = st.tabs(["總覽", "同料號不同成本", "共用性", "機種比較", "料號查詢", "交期與風險", "差異與缺漏", "資料表與下載"])
 
 # ---------------------------------------------------------------- 總覽
 with tabs[0]:
@@ -271,8 +272,106 @@ with tabs[0]:
     pv["合計"] = pv.sum(axis=1)
     st.dataframe(pv.sort_values("合計", ascending=False).style.format("{:,.4f}"), width="stretch")
 
-# ---------------------------------------------------------------- 共用性
+# ---------------------------------------------------------------- 同料號不同成本
+LT_NOTE = ("BOM 原始 LT 為天數, 已除以 7 換算為周。" if lt_div == 7 else "BOM 原始 LT 即為周, 未換算。")
+
+
+def cost_report_bytes(boms_, merged_, periods_, costs_, master_):
+    buf = io.BytesIO()
+    cr.write_cost_report(buf, boms_, merged_, list(periods_), costs_, master_, LT_NOTE)
+    return buf.getvalue()
+
+
 with tabs[1]:
+    variants = cr.cost_variants(boms, merged, periods, costs, master)
+    impacts = cr.model_impact(boms, variants)
+    k2 = st.columns(4)
+    k2[0].metric("同料號多成本", f"{len(variants)} 個料號")
+    k2[1].metric("BOM 間單價不一致", sum(1 for v in variants if "BOM" in v["source"]))
+    k2[2].metric("期別間成本不同", sum(1 for v in variants if "期別" in v["source"]) if periods else "未提供")
+    k2[3].metric("統一最低價可降 (各機種每台合計)", f"{sum(r['saving'] for r in impacts):,.4f} USD")
+    if not variants:
+        st.success("沒有同料號不同成本的情況")
+    else:
+        top = sorted((v for v in variants if v["impact_bom"] > 0), key=lambda v: -v["impact_bom"])[:15]
+        g1, g2 = st.columns(2)
+        if top:
+            with g1:
+                yl = [v["pn"] for v in top][::-1]
+                fig = go.Figure(go.Bar(
+                    x=[v["impact_bom"] for v in top][::-1], y=yl, orientation="h", marker_color=SERIES[1],
+                    text=[f"{v['impact_bom']:.4f}" for v in top][::-1], textposition="outside",
+                    customdata=[[v["desc"][:50], cr.fmt_prices(v["bom_prices"])] for v in top][::-1],
+                    hovertemplate="%{y}<br>%{customdata[0]}<br>%{customdata[1]}<br>影響 %{x:.4f} USD/台<extra></extra>"))
+                fig.update_traces(cliponaxis=False)
+                fig.update_xaxes(range=[0, top[0]["impact_bom"] * 1.18])
+                fig.update_yaxes(type="category")
+                fig.update_layout(title="價差影響前 15 大料號 (USD/台, 各機種合計)")
+                show(style_fig(fig, 30 * len(top) + 120, legend=False))
+            with g2:
+                fig = go.Figure()
+                for v in top[::-1]:
+                    pts = [(m, x) for m, lst in v["bom_prices"].items() for x in lst]
+                    ratios = [x / v["b_lo"] for _, x in pts]
+                    fig.add_trace(go.Scatter(x=[1, max(ratios)], y=[v["pn"]] * 2, mode="lines",
+                                             line=dict(color="#c2c2c2", width=2), hoverinfo="skip", showlegend=False))
+                    fig.add_trace(go.Scatter(
+                        x=ratios, y=[v["pn"]] * len(pts), mode="markers", showlegend=False,
+                        marker=dict(size=10, color=[SERIES[5] if r_ == 1 else SERIES[7] for r_ in ratios],
+                                    line=dict(color="white", width=2)),
+                        customdata=[[m, x] for m, x in pts],
+                        hovertemplate="%{y} · %{customdata[0]}<br>單價 %{customdata[1]:.6g} (最低價的 %{x:.2f} 倍)<extra></extra>"))
+                fig.update_xaxes(type="log", title="單價 ÷ 最低單價 (倍, 對數刻度)",
+                                 tickvals=[1, 1.5, 2, 3, 5, 10, 20, 50, 100], ticktext=["1", "1.5", "2", "3", "5", "10", "20", "50", "100"])
+                fig.update_yaxes(type="category", categoryorder="array", categoryarray=[v["pn"] for v in top][::-1])
+                fig.update_layout(title="各 BOM 單價落點 (綠 = 最低價, 紅 = 高於最低價)")
+                show(style_fig(fig, 30 * len(top) + 120, legend=False))
+        im = pd.DataFrame(impacts)
+        fig = px.bar(im, x="model", y="saving", labels={"model": "機種", "saving": "USD/台"},
+                     text=[f"{s_:.4f} ({p_:.2f}%)" for s_, p_ in zip(im["saving"], im["pct"].fillna(0))],
+                     category_orders={"model": models}, title="各機種若統一採最低價可降成本 (USD/台, 括號 = 佔 BOM %)")
+        fig.update_traces(marker_color=SERIES[0], textposition="outside",
+                          customdata=im[["n_higher"]].values,
+                          hovertemplate="%{x}: %{y:.4f} USD/台<br>%{customdata[0]} 個料號高於最低價<extra></extra>")
+        show(style_fig(fig, 340, legend=False))
+
+        st.subheader("同料號不同成本清單 (Mail 格式)")
+        f1, f2 = st.columns([2, 1])
+        cq = f1.text_input("篩選料號 / 描述", key="cv_q")
+        csrc = f2.multiselect("差異來源", ["BOM 間", "期別間"], default=["BOM 間", "期別間"], key="cv_src")
+        rows = []
+        for v in variants:
+            if not any(c_ in v["source"] for c_ in csrc):
+                continue
+            if cq and cq.strip().upper() not in v["pn"] and cq.strip().upper() not in v["desc"].upper():
+                continue
+            d = {"P/N": v["pn"], "description": v["desc"], "LT(周)": v["lt"], "MOQ(pcs)": v["moq"]}
+            for p_ in periods:
+                d[f"Cost {p_}"] = v["period_costs"].get(p_)
+            d.update({"Unit Price": v["price"], "QTY": str(cr.fmt_qty(v["qty"], models)),
+                      "Vendor code": v["vendor"], "Stock": v["stock"], "Status": v["status"],
+                      "Whereused": ",".join(v["models"]), "差異來源": v["source"],
+                      "各 BOM 單價": cr.fmt_prices(v["bom_prices"]) if v["b_lo"] else "",
+                      "差距 %": v["b_pct"], "價差影響 (USD/台)": v["impact_bom"] if v["b_lo"] else None,
+                      "期別波動 %": v["p_pct"]})
+            rows.append(d)
+        cv = pd.DataFrame(rows)
+        for c_ in ["LT(周)", "MOQ(pcs)", "Unit Price", "Stock", "差距 %", "價差影響 (USD/台)", "期別波動 %"] + \
+                  [f"Cost {p_}" for p_ in periods]:
+            if c_ in cv:
+                cv[c_] = pd.to_numeric(cv[c_], errors="coerce")
+        table(cv, column_config={"差距 %": st.column_config.NumberColumn(format="%.1f"),
+                                 "期別波動 %": st.column_config.NumberColumn(format="%.1f")})
+
+        st.download_button("⬇️ 下載「同料號不同成本」報告 (Excel)",
+                           cost_report_bytes(boms, merged, tuple(periods), costs, master),
+                           file_name=f"BOM同料號不同成本報告_{pd.Timestamp.now():%Y%m%d}.xlsx",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
+        with st.expander("Mail 回覆草稿 (可直接複製)", expanded=False):
+            st.code(cr.mail_draft(boms, variants, impacts, len(merged), periods), language=None)
+
+# ---------------------------------------------------------------- 共用性
+with tabs[2]:
     sets = {m: set(lines.loc[lines["model"] == m, "pn"]) for m in models}
     metric = st.radio("熱圖數值", ["共用料號數", "相似度 (Jaccard %)"], horizontal=True)
     z, txt = [], []
@@ -341,7 +440,7 @@ with tabs[1]:
     table(uniq[uniq["whereused"] == um][["pn", "desc", "category", "lt", "moq", "price", f"QTY {um}"]])
 
 # ---------------------------------------------------------------- 機種比較
-with tabs[2]:
+with tabs[3]:
     if N < 2:
         st.info("至少需要兩個機種才能比較")
     else:
@@ -405,7 +504,7 @@ with tabs[2]:
         table(view)
 
 # ---------------------------------------------------------------- 料號查詢
-with tabs[3]:
+with tabs[4]:
     q = st.text_input("搜尋料號或描述 (例如 291020000659、MLCC、ANTENNA)")
     cand = parts
     if q:
@@ -459,7 +558,7 @@ with tabs[3]:
         table(pl.rename(columns={"model": "機種", "qty": "QTY", "amt": "AMT"}))
 
 # ---------------------------------------------------------------- 交期與風險
-with tabs[4]:
+with tabs[5]:
     maxlt = float(parts["lt"].max() or 1)
     thr = st.slider("長交期門檻 (周)", 1, int(maxlt) + 1, min(26, int(maxlt)))
     r1, r2 = st.columns(2)
@@ -507,7 +606,7 @@ with tabs[4]:
         table(risk[["status", "pn", "desc", "stock", "lt", "moq", "vendor", "n_models", "whereused"]])
 
 # ---------------------------------------------------------------- 差異與缺漏
-with tabs[5]:
+with tabs[6]:
     st.subheader(f"各 BOM 不一致 ({len(diffs)})")
     if diffs:
         drows = []
@@ -547,7 +646,7 @@ with tabs[5]:
         st.success("無資料缺漏")
 
 # ---------------------------------------------------------------- 資料表與下載
-with tabs[6]:
+with tabs[7]:
     t1, t2, t3 = st.columns([2, 2, 1])
     q2 = t1.text_input("篩選 (料號 / 描述)", key="tbl_q")
     c_sel = t2.multiselect("類別", sorted(parts["category"].unique()), key="tbl_cat")
@@ -564,13 +663,15 @@ with tabs[6]:
     table(tv, height=520)
 
     st.subheader("下載")
-    lt_note = ("BOM 原始 LT 為天數, 已除以 7 換算為周。" if lt_div == 7 else "BOM 原始 LT 即為周, 未換算。")
-    d1, d2, d3 = st.columns(3)
+    d1, d0, d2, d3 = st.columns(4)
     buf = io.BytesIO()
-    bm.write_report(buf, boms, models, merged, diffs, periods, costs, master, lt_note)
+    bm.write_report(buf, boms, models, merged, diffs, periods, costs, master, LT_NOTE)
     d1.download_button("⬇️ Excel 整併報表", buf.getvalue(), file_name=f"BOM整併報表_{pd.Timestamp.now():%Y%m%d}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary", width="stretch")
+    d0.download_button("⬇️ 同料號不同成本報告",
+                       cost_report_bytes(boms, merged, tuple(periods), costs, master),
+                       file_name=f"BOM同料號不同成本報告_{pd.Timestamp.now():%Y%m%d}.xlsx", width="stretch")
     tdir = tempfile.mkdtemp(prefix="bomtpl_")
     tp1, tp2 = bm.write_templates(tdir, merged, period_mode)
     with open(tp1, "rb") as f:
