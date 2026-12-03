@@ -31,11 +31,8 @@ UninstallDisplayName={#AppName}
 CloseApplications=yes
 
 [Languages]
-#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
-Name: "cht"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
-#else
-Name: "en"; MessagesFile: "compiler:Default.isl"
-#endif
+; 繁體中文訊息檔 (取自 Inno Setup 原始碼庫 jrsoftware/issrc, 適用 6.5.0+)
+Name: "cht"; MessagesFile: "ChineseTraditional.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "建立桌面捷徑"; GroupDescription: "捷徑:"
